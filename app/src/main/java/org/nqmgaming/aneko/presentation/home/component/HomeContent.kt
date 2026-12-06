@@ -35,12 +35,20 @@ import org.nqmgaming.aneko.presentation.ui.theme.ANekoTheme
 fun HomeContent(
     modifier: Modifier = Modifier,
     skins: List<SkinEntity> = emptyList(),
+    customSkinPackages: Set<String> = emptySet(),
     onToggleSkin: (String) -> Unit = { _ -> },
     onRequestDeleteSkin: (SkinEntity) -> Unit = { _ -> },
     onNavigateToDetail: (String) -> Unit = { _ -> },
 ) {
     val context = LocalContext.current
     val activeCount = remember(skins) { skins.count { it.isActive } }
+    // Tiger patch: pets the user imported live in their own "Custom pets" row.
+    val normalSkins = remember(skins, customSkinPackages) {
+        skins.filterNot { it.packageName in customSkinPackages }
+    }
+    val customSkins = remember(skins, customSkinPackages) {
+        skins.filter { it.packageName in customSkinPackages }
+    }
 
     Box {
         Column(
@@ -49,36 +57,17 @@ fun HomeContent(
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Skin cards list
+            // Skin cards list (normal / downloaded pets)
             Crossfade(
                 targetState = skins.isNotEmpty()
             ) { isReady ->
                 if (isReady) {
-                    LazyRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(280.dp)
-                            .padding(top = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        contentPadding = PaddingValues(horizontal = 24.dp)
-                    ) {
-                        items(skins) { skin ->
-                            SkinCard(
-                                skin = skin,
-                                isSelected = skin.isActive,
-                                onSkinSelect = {
-                                    onToggleSkin(skin.packageName)
-                                },
-                                onRequestDeleteSkin = {
-                                    onRequestDeleteSkin(skin)
-                                },
-                                onSkinDetailClick = {
-                                    onNavigateToDetail(skin.packageName)
-                                },
-                            )
-                        }
-                    }
-
+                    SkinCardRow(
+                        skins = normalSkins,
+                        onToggleSkin = onToggleSkin,
+                        onRequestDeleteSkin = onRequestDeleteSkin,
+                        onNavigateToDetail = onNavigateToDetail,
+                    )
                 } else {
                     Box(
                         modifier = Modifier
@@ -94,11 +83,40 @@ fun HomeContent(
             Spacer(modifier = Modifier.height(16.dp))
 
             Text(
-                text = stringResource(R.string.choose_skin) + " ($activeCount/6)",
+                text = stringResource(R.string.choose_skin) + " ($activeCount active, no limit)",
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.padding(bottom = 8.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            // Tiger patch: custom pets section
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Custom pets (${customSkins.count { it.isActive }}/${customSkins.size} on screen)",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (customSkins.isEmpty()) {
+                Text(
+                    text = "No custom pets yet. Use the import button to add your own pet files. " +
+                        "Import the same file again to get another copy of it.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                SkinCardRow(
+                    skins = customSkins,
+                    onToggleSkin = onToggleSkin,
+                    onRequestDeleteSkin = onRequestDeleteSkin,
+                    onNavigateToDetail = onNavigateToDetail,
+                )
+            }
 
             Spacer(modifier = Modifier.height(24.dp))
 
@@ -135,6 +153,38 @@ fun HomeContent(
 
 }
 
+@Composable
+private fun SkinCardRow(
+    skins: List<SkinEntity>,
+    onToggleSkin: (String) -> Unit,
+    onRequestDeleteSkin: (SkinEntity) -> Unit,
+    onNavigateToDetail: (String) -> Unit,
+) {
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(280.dp)
+            .padding(top = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(horizontal = 24.dp)
+    ) {
+        items(skins, key = { it.packageName }) { skin ->
+            SkinCard(
+                skin = skin,
+                isSelected = skin.isActive,
+                onSkinSelect = {
+                    onToggleSkin(skin.packageName)
+                },
+                onRequestDeleteSkin = {
+                    onRequestDeleteSkin(skin)
+                },
+                onSkinDetailClick = {
+                    onNavigateToDetail(skin.packageName)
+                },
+            )
+        }
+    }
+}
 
 @Preview(showSystemUi = true, showBackground = true)
 @Composable

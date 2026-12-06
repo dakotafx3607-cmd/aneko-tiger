@@ -1,0 +1,125 @@
+name: Tiger re-patch
+
+# Watches the official ANeko releases. When a new one comes out, merges it into this
+# patched copy, rebuilds the APK and publishes it as a release. The in-app
+# "Check for updates" button downloads that release.
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'   # every 6 hours
+  workflow_dispatch:          # "Run workflow" button (always rebuilds)
+  push:
+    branches: [ main ]        # rebuild when the patch itself changes
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: tiger-repatch
+  cancel-in-progress: false
+
+jobs:
+  repatch:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      UPSTREAM_REPO: pass-with-high-score/ANeko
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Merge the latest official release
+        id: merge
+        run: |
+          git config user.name "tiger-repatch[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          UPSTREAM_TAG=$(gh api "repos/$UPSTREAM_REPO/releases/latest" --jq .tag_name)
+          echo "Latest official release: $UPSTREAM_TAG"
+          echo "upstream_tag=$UPSTREAM_TAG" >> "$GITHUB_OUTPUT"
+
+          git remote add upstream "https://github.com/$UPSTREAM_REPO.git"
+          git fetch --no-tags upstream "refs/tags/$UPSTREAM_TAG:refs/tags/$UPSTREAM_TAG"
+
+          if git merge-base --is-ancestor "$UPSTREAM_TAG" HEAD; then
+            echo "Already patched on top of $UPSTREAM_TAG"
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+          else
+            if git merge --no-edit -m "Merge official ANeko $UPSTREAM_TAG and re-apply Tiger patch" "$UPSTREAM_TAG"; then
+              git push origin HEAD:main
+              echo "merged=true" >> "$GITHUB_OUTPUT"
+            else
+              CONFLICTS=$(git diff --name-only --diff-filter=U | sed 's/^/- /')
+              git merge --abort
+              gh issue create \
+                --title "Re-patch needs a fix: official $UPSTREAM_TAG conflicts with the Tiger patch" \
+                --body "The official update changed the same code as the patch. Conflicting files:"$'\n'"$CONFLICTS" || true
+              exit 1
+            fi
+          fi
+
+      - name: Decide whether to build
+        id: decide
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ] || [ "${{ steps.merge.outputs.merged }}" = "true" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          elif ! gh release view --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "build=true" >> "$GITHUB_OUTPUT"   # no release yet
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "Nothing new from the official app."
+          fi
+
+      - name: Set up JDK
+        if: steps.decide.outputs.build == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        if: steps.decide.outputs.build == 'true'
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Load signing key
+        if: steps.decide.outputs.build == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.TIGER_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.TIGER_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Add the TIGER_KEYSTORE_B64 and TIGER_KEYSTORE_PASSWORD repository secrets (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > app/tiger-release.jks
+          {
+            echo "storeFile=tiger-release.jks"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=tiger"
+            echo "keyPassword=$KEYSTORE_PASSWORD"
+          } > key.properties
+
+      - name: Build patched APK
+        if: steps.decide.outputs.build == 'true'
+        env:
+          TIGER_BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk aneko-tiger.apk
+
+      - name: Publish release
+        if: steps.decide.outputs.build == 'true'
+        run: |
+          VC=$(grep -E '^versionCode' gradle/libs.versions.toml | cut -d'"' -f2)
+          VN=$(grep -E '^versionName' gradle/libs.versions.toml | cut -d'"' -f2)
+          BUILD=$(( ${{ github.run_number }} % 1000 ))
+          CODE=$(( VC * 1000 + BUILD ))
+          gh release create "tiger-$CODE" aneko-tiger.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$(git rev-parse HEAD)" \
+            --title "ANeko Tiger $VN-tiger.$BUILD" \
+            --notes "Official ANeko ${{ steps.merge.outputs.upstream_tag }}, re-patched: no pet limit, separate custom pets, in-app updater." \
+            --latest

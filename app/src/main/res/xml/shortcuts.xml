@@ -8,7 +8,7 @@
         android:shortcutLongLabel="@string/shortcut_toggle_long">
         <intent
             android:action="org.nqmgaming.aneko.action.TOGGLE_FROM_SHORTCUT"
-            android:targetPackage="org.nqmgaming.aneko"
+            android:targetPackage="org.nqmgaming.aneko.tiger"
             android:targetClass="org.nqmgaming.aneko.presentation.ShortcutHandlerActivity" />
         <categories android:name="android.shortcut.conversation" />
     </shortcut>

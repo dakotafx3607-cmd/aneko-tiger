@@ -27,7 +27,9 @@ import org.nqmgaming.aneko.core.data.repository.SkinRepository
 import org.nqmgaming.aneko.core.networking.ApiResult
 import org.nqmgaming.aneko.core.pet.CodexPetContract
 import org.nqmgaming.aneko.core.pet.CodexPetPackage
+import org.nqmgaming.aneko.core.pet.CodexPetSource
 import org.nqmgaming.aneko.core.service.AnimationService
+import org.nqmgaming.aneko.core.service.PetSlots
 import org.nqmgaming.aneko.core.util.SafeZipExtractor
 import org.nqmgaming.aneko.data.SkinCollection
 import org.xmlpull.v1.XmlPullParser
@@ -52,6 +54,8 @@ class AnekoViewModel @Inject constructor(
         const val PREF_KEY_DYNAMIC_COLOR = "dynamic_color"
         const val PREF_KEY_FINISHED_SETUP = "finished_setup"
         const val PREF_KEY_KNOWN_SKINS = "known_skins"
+        const val BUILTIN_SKIN_PACKAGE = "org.nqmgaming.aneko"
+        const val PREF_KEY_CUSTOM_SKINS = "tiger.custom_skins"
     }
 
     private val _uiState = MutableStateFlow(ANekoState())
@@ -66,9 +70,27 @@ class AnekoViewModel @Inject constructor(
     private val _isFinishedSetup =
         MutableStateFlow(prefs.getBoolean(PREF_KEY_FINISHED_SETUP, false))
     val isFinishedSetup: StateFlow<Boolean> = _isFinishedSetup.asStateFlow()
+    // Tiger patch: package names of pets the user imported themselves ("custom pets").
+    private val _customSkins = MutableStateFlow(
+        prefs.getStringSet(PREF_KEY_CUSTOM_SKINS, emptySet())?.toSet() ?: emptySet()
+    )
+    val customSkins: StateFlow<Set<String>> = _customSkins.asStateFlow()
+
+    private fun setCustomSkin(packageName: String, isCustom: Boolean) {
+        val updated = (prefs.getStringSet(PREF_KEY_CUSTOM_SKINS, emptySet()) ?: emptySet())
+            .toMutableSet()
+            .apply { if (isCustom) add(packageName) else remove(packageName) }
+        prefs.edit { putStringSet(PREF_KEY_CUSTOM_SKINS, updated) }
+    }
+
     private val preferenceChangeListener =
         SharedPreferences.OnSharedPreferenceChangeListener { sharedPreferences, key ->
             when (key) {
+                PREF_KEY_CUSTOM_SKINS -> {
+                    _customSkins.value =
+                        sharedPreferences.getStringSet(key, emptySet())?.toSet() ?: emptySet()
+                }
+
                 AnimationService.PREF_KEY_ENABLE -> {
                     _isEnabledState.value = sharedPreferences.getBoolean(key, false)
                 }
@@ -185,17 +207,7 @@ class AnekoViewModel @Inject constructor(
             val skin = _uiState.value.skins.find { it.packageName == packageName }
             val isCurrentlyActive = skin?.isActive == true
 
-            // If trying to select and already at max 6, show toast
-            if (!isCurrentlyActive && currentActive >= 6) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.max_neko_reached),
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-                return@launch
-            }
+            // Tiger patch: no more 6-pet limit.
 
             // If trying to deselect the last one, ignore (must have at least 1)
             if (isCurrentlyActive && currentActive <= 1) return@launch
@@ -218,14 +230,8 @@ class AnekoViewModel @Inject constructor(
                         activeSkins.first().packageName
                     )
                 }
-                // Map each active skin to a slot
-                activeSkins.forEachIndexed { index, skinEntity ->
-                    putString("motion.skin.$index", skinEntity.packageName)
-                }
-                // Clean up slots beyond current count
-                for (i in activeSkins.size until 6) {
-                    remove("motion.skin.$i")
-                }
+                // Map each active skin to a slot and clean up the rest (no cap)
+                PetSlots.write(this, prefs, activeSkins.map { it.packageName })
             }
         }
     }
@@ -249,6 +255,7 @@ class AnekoViewModel @Inject constructor(
 
             // 2. Remove skin from database
             repo.removeSkin(skin)
+            setCustomSkin(skin.packageName, false)
 
             // 3. Small delay to let Flow update the skins list
             delay(100)
@@ -264,14 +271,8 @@ class AnekoViewModel @Inject constructor(
                         AnimationService.PREF_KEY_SKIN_COMPONENT,
                         remainingActive.first().packageName
                     )
-                    // Reassign slots to consecutive indices
-                    remainingActive.forEachIndexed { index, skinEntity ->
-                        putString("motion.skin.$index", skinEntity.packageName)
-                    }
-                    // Clean up leftover slots
-                    for (i in remainingActive.size until 6) {
-                        remove("motion.skin.$i")
-                    }
+                    // Reassign slots to consecutive indices and clean up leftovers
+                    PetSlots.write(this, prefs, remainingActive.map { it.packageName })
                     // Update neko count → triggers AnimationService restart
                     putString(
                         AnimationService.PREF_KEY_NEKO_COUNT,
@@ -280,9 +281,7 @@ class AnekoViewModel @Inject constructor(
                 } else {
                     // No active skins left → clear everything and stop the service
                     remove(AnimationService.PREF_KEY_SKIN_COMPONENT)
-                    for (i in 0 until 6) {
-                        remove("motion.skin.$i")
-                    }
+                    PetSlots.clearFrom(this, prefs, 0)
                     putString(AnimationService.PREF_KEY_NEKO_COUNT, "0")
                     putBoolean(AnimationService.PREF_KEY_ENABLE, false)
                 }
@@ -317,6 +316,37 @@ class AnekoViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Tiger patch: imports a pet picked by the user as a *custom pet*.
+     * It never replaces a pet that is already installed: if the same pet (or another pet with
+     * the same id) exists, it is installed as a new copy ("Name (2)", "Name (3)", ...), so you can
+     * keep as many custom pets as you like, including several of the same one.
+     */
+    suspend fun importCustomPet(context: Context, uri: Uri): String? {
+        val pkg = importSkinFromUri(context, uri, asNewCopy = true) ?: return null
+        setCustomSkin(pkg, true)
+        return pkg
+    }
+
+    private suspend fun uniqueCodexSource(source: CodexPetSource): CodexPetSource {
+        if (repo.findByPackageName(source.packageName) == null) return source
+        val baseId = CodexPetContract.sanitizeId(source.manifest.id).take(70)
+        var n = 2
+        while (repo.findByPackageName(CodexPetContract.packageName("$baseId-$n")) != null) n++
+        return source.copy(
+            manifest = source.manifest.copy(
+                id = "$baseId-$n",
+                displayName = "${source.manifest.displayName} ($n)",
+            )
+        )
+    }
+
+    private suspend fun uniqueClassicPackage(packageName: String): Pair<String, Int> {
+        var n = 2
+        while (repo.findByPackageName("$packageName.copy$n") != null) n++
+        return "$packageName.copy$n" to n
+    }
+
     suspend fun importSkinFromUri(
         context: Context,
         uri: Uri,
@@ -324,6 +354,7 @@ class AnekoViewModel @Inject constructor(
         codexPetIdOverride: String? = null,
         authorOverride: String? = null,
         versionOverride: String? = null,
+        asNewCopy: Boolean = false,
     ): String? = withContext(Dispatchers.IO) {
         val tempDir = File(context.cacheDir, "skin_import_${UUID.randomUUID()}").apply { mkdirs() }
         val displayName = queryDisplayName(context, uri) ?: uri.lastPathSegment ?: "Codex Pet"
@@ -339,18 +370,19 @@ class AnekoViewModel @Inject constructor(
                     val atlasFile = File(tempDir, "spritesheet.$extension")
                     copyWithLimit(input, atlasFile, CodexPetContract.MAX_ATLAS_BYTES)
                     val parsedSource = CodexPetPackage.fromStandalone(atlasFile, displayName)
-                    val source = if (codexPetIdOverride.isNullOrBlank()) {
+                    val namedSource = if (codexPetIdOverride.isNullOrBlank()) {
                         parsedSource
                     } else {
                         parsedSource.copy(
                             manifest = parsedSource.manifest.copy(id = codexPetIdOverride)
                         )
                     }
+                    val source = if (asNewCopy) uniqueCodexSource(namedSource) else namedSource
                     val existing = repo.findByPackageName(source.packageName)
                     val skin = CodexPetPackage.install(
                         source = source,
                         skinsRoot = File(context.filesDir, "skins"),
-                        overwrite = overwrite,
+                        overwrite = overwrite || asNewCopy,
                         isBuiltin = existing?.isBuiltin ?: false,
                         isActive = existing?.isActive ?: false,
                         author = authorOverride,
@@ -367,6 +399,7 @@ class AnekoViewModel @Inject constructor(
                         codexPetIdOverride = codexPetIdOverride,
                         authorOverride = authorOverride,
                         versionOverride = versionOverride,
+                        asNewCopy = asNewCopy,
                     )
                 }
             }
@@ -440,6 +473,7 @@ class AnekoViewModel @Inject constructor(
         codexPetIdOverride: String? = null,
         authorOverride: String? = null,
         versionOverride: String? = null,
+        asNewCopy: Boolean = false,
     ): String? = withContext(Dispatchers.IO) {
         try {
             if (tempDir.listFiles().isNullOrEmpty()) {
@@ -450,18 +484,19 @@ class AnekoViewModel @Inject constructor(
             val manifestFile = CodexPetPackage.findManifest(tempDir)
             if (manifestFile != null) {
                 val parsedSource = CodexPetPackage.fromManifest(manifestFile)
-                val source = if (codexPetIdOverride.isNullOrBlank()) {
+                val namedSource = if (codexPetIdOverride.isNullOrBlank()) {
                     parsedSource
                 } else {
                     parsedSource.copy(
                         manifest = parsedSource.manifest.copy(id = codexPetIdOverride)
                     )
                 }
+                val source = if (asNewCopy) uniqueCodexSource(namedSource) else namedSource
                 val existing = repo.findByPackageName(source.packageName)
                 val skin = CodexPetPackage.install(
                     source = source,
                     skinsRoot = File(context.filesDir, "skins"),
-                    overwrite = overwrite,
+                    overwrite = overwrite || asNewCopy,
                     isBuiltin = isBuiltin ?: existing?.isBuiltin ?: false,
                     isActive = isActive ?: existing?.isActive ?: false,
                     author = authorOverride,
@@ -477,12 +512,31 @@ class AnekoViewModel @Inject constructor(
                 ?: return@withContext null
             val parsedSkin = parseSkinMetadata(skinXmlFile, context)
             val existing = parsedSkin?.let { repo.findByPackageName(it.packageName) }
-            val skin = parsedSkin?.copy(
+            var skin = parsedSkin?.copy(
                 isBuiltin = isBuiltin ?: existing?.isBuiltin ?: parsedSkin.isBuiltin,
                 isActive = isActive ?: existing?.isActive ?: parsedSkin.isActive,
             )
             if (skin == null || skin.packageName.isBlank()) {
                 return@withContext null
+            }
+            // Tiger patch: a custom pet never overwrites an installed one; it becomes a copy.
+            if (asNewCopy && existing != null) {
+                val oldPackage = skin.packageName
+                val (newPackage, n) = uniqueClassicPackage(oldPackage)
+                skin = skin.copy(
+                    packageName = newPackage,
+                    name = "${skin.name} ($n)",
+                    isBuiltin = false,
+                    isActive = false,
+                )
+                runCatching {
+                    skinXmlFile.writeText(
+                        skinXmlFile.readText().replace(
+                            "package=\"$oldPackage\"",
+                            "package=\"$newPackage\""
+                        )
+                    )
+                }
             }
 
             val validationResult = validateSkinImages(skinXmlFile, skinXmlFile.parentFile!!)
@@ -552,9 +606,9 @@ class AnekoViewModel @Inject constructor(
                         author = author,
                         name = name,
                         previewPath = preview,
-                        isActive = context.packageName == pkg,
+                        isActive = BUILTIN_SKIN_PACKAGE == pkg,
                         isFavorite = false,
-                        isBuiltin = context.packageName == pkg,
+                        isBuiltin = BUILTIN_SKIN_PACKAGE == pkg,
                         version = version,
                     )
                 }

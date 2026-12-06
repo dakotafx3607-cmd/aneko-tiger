@@ -73,6 +73,7 @@ fun HomeScreen(
                     viewModel.onToggleSkin(packageName, context)
                 },
                 skins = uiState.value.skins,
+                customSkinPackages = viewModel.customSkins.collectAsStateWithLifecycle().value,
                 onRequestDeleteSkin = {
                     viewModel.onDeselectSkin(it, context)
                 },

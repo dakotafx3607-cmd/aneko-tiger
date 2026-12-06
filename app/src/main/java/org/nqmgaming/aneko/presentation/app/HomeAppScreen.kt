@@ -87,7 +87,7 @@ fun HomeAppScreen(
                 }
 
                 scope.launch(Dispatchers.IO) {
-                    val pkg = viewModel.importSkinFromUri(context, uri)
+                    val pkg = viewModel.importCustomPet(context, uri)
                     withContext(Dispatchers.Main) {
                         if (pkg != null) {
                             Toast.makeText(

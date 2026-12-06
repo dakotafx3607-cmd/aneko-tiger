@@ -242,7 +242,7 @@ class AnimationService : Service() {
 
     private fun desiredSkinPackages(): List<String> {
         val nekoCount = prefs.getString(PREF_KEY_NEKO_COUNT, "1")
-            ?.toFloatOrNull()?.toInt()?.coerceIn(1, 6) ?: 1
+            ?.toFloatOrNull()?.toInt()?.coerceAtLeast(1) ?: 1
         return List(nekoCount, ::getSkinForSlot)
     }
 

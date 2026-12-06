@@ -129,6 +129,11 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(16.dp))
 
+        // Tiger patch: update checker / re-patcher
+        TigerUpdateSection()
+
+        Spacer(Modifier.height(16.dp))
+
         PreferenceContainer(
             title = R.string.community_title
         ) {

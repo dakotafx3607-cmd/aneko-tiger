@@ -16,6 +16,7 @@ import androidx.core.net.toUri
 import dagger.hilt.android.AndroidEntryPoint
 import org.nqmgaming.aneko.R
 import org.nqmgaming.aneko.core.service.AnimationService
+import org.nqmgaming.aneko.core.service.PetSlots
 import org.nqmgaming.aneko.core.shortcuts.ShortcutManagerHelper
 import org.nqmgaming.aneko.core.shortcuts.ShortcutManagerHelper.SHORTCUT_ID_TOGGLE
 
@@ -95,21 +96,7 @@ class ShortcutHandlerActivity : AppCompatActivity() {
 
                     // Synchronously compute new skin slots from current prefs
                     val nekoCount = prefs.getString(AnimationService.PREF_KEY_NEKO_COUNT, "1")
-                        ?.toFloatOrNull()?.toInt()?.coerceIn(1, 6) ?: 1
-
-                    // If is full 6/6, show toast and do nothing (can't add more)
-                    if (nekoCount == 6 && !prefs.getString(
-                            AnimationService.PREF_KEY_SKIN_COMPONENT,
-                            ""
-                        ).isNullOrBlank() && !prefs.getString("motion.skin.5", null).isNullOrBlank()
-                    ) {
-                        // Show toast (need to run on UI thread since we're in a service context)
-                        runOnUiThread {
-                            Toast.makeText(this, R.string.max_neko_reached, Toast.LENGTH_SHORT)
-                                .show()
-                        }
-                        return
-                    }
+                        ?.toFloatOrNull()?.toInt()?.coerceAtLeast(1) ?: 1
 
                     // Collect currently active skins from slot prefs
                     val currentSlots = (0 until nekoCount).mapNotNull { i ->
@@ -129,10 +116,8 @@ class ShortcutHandlerActivity : AppCompatActivity() {
                         // Remove this skin from slots
                         currentSlots.remove(skinPackage)
                     } else {
-                        // Add this skin to slots (max 6)
-                        if (currentSlots.size < 6) {
-                            currentSlots.add(skinPackage)
-                        }
+                        // Add this skin to slots (Tiger patch: no limit)
+                        currentSlots.add(skinPackage)
                     }
 
                     // Synchronously update ALL prefs before starting service
@@ -146,14 +131,9 @@ class ShortcutHandlerActivity : AppCompatActivity() {
                                 AnimationService.PREF_KEY_SKIN_COMPONENT,
                                 currentSlots.first()
                             )
-                            currentSlots.forEachIndexed { index, pkg ->
-                                putString("motion.skin.$index", pkg)
-                            }
                         }
-                        // Clean up unused slots
-                        for (i in currentSlots.size until 6) {
-                            remove("motion.skin.$i")
-                        }
+                        // Write slots and clean up unused ones (no cap)
+                        PetSlots.write(this, prefs, currentSlots)
                     }
 
                     if (currentSlots.isEmpty()) {

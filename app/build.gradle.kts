@@ -14,12 +14,21 @@ android {
     namespace = "org.nqmgaming.aneko"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
+    // Tiger patch: own app id (installs next to the official app), version = official + build no.
+    val upstreamVersionName = libs.versions.versionName.get()
+    val upstreamVersionCode = libs.versions.versionCode.get().toInt()
+    val tigerBuildNumber = (System.getenv("TIGER_BUILD_NUMBER") ?: "0").toInt() % 1000
+    val tigerPatchRepo = System.getenv("GITHUB_REPOSITORY") ?: "dakotafx3607-cmd/aneko-tiger"
+
     defaultConfig {
-        applicationId = "org.nqmgaming.aneko"
+        applicationId = "org.nqmgaming.aneko.tiger"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = libs.versions.versionCode.get().toInt()
-        versionName = libs.versions.versionName.get()
+        versionCode = upstreamVersionCode * 1000 + tigerBuildNumber
+        versionName = "$upstreamVersionName-tiger.$tigerBuildNumber"
+        buildConfigField("String", "UPSTREAM_VERSION", "\"$upstreamVersionName\"")
+        buildConfigField("String", "UPSTREAM_REPO", "\"pass-with-high-score/ANeko\"")
+        buildConfigField("String", "PATCH_REPO", "\"$tigerPatchRepo\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
