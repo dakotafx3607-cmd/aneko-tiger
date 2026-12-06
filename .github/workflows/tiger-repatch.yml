@@ -89,11 +89,14 @@ jobs:
           KEYSTORE_B64: ${{ secrets.TIGER_KEYSTORE_B64 }}
           KEYSTORE_PASSWORD: ${{ secrets.TIGER_KEYSTORE_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
-            echo "::error::Add the TIGER_KEYSTORE_B64 and TIGER_KEYSTORE_PASSWORD repository secrets (Settings > Secrets and variables > Actions)."
-            exit 1
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            echo "Using the signing key from repository secrets"
+            echo "$KEYSTORE_B64" | base64 -d > app/tiger-release.jks
+          else
+            echo "Using the signing key stored in the repo (tiger/)"
+            cp tiger/tiger-release.jks app/tiger-release.jks
+            KEYSTORE_PASSWORD=$(tr -d '\r\n' < tiger/keystore-password.txt)
           fi
-          echo "$KEYSTORE_B64" | base64 -d > app/tiger-release.jks
           {
             echo "storeFile=tiger-release.jks"
             echo "storePassword=$KEYSTORE_PASSWORD"
